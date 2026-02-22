@@ -31,8 +31,6 @@ app.use(cors({
 //   next();
 // });
 
-
-
 app.use(bodyParser.json());
 app.use(express.static(path.join(__dirname, '../public')));
 
@@ -69,30 +67,6 @@ const checkIsAdmin = (user_id, callback) => {
   });
 }
 
-// // MySQL Database Connection
-// const db = mysql.createConnection({
-//   host: process.env.DB_HOST,
-//   port: process.env.DB_PORT,
-//   user: process.env.DB_USER,
-//   password: process.env.DB_PASSWORD,
-//   database: process.env.DB_NAME,
-//   // waitForConnections: true,
-//   // connectionLimit: 10,
-//   // queueLimit: 0
-// });
-
-// // Connect to MySQL
-// db.connect((err) => {
-//   if (err) {
-//     console.error('Error connecting to MySQL:', err);
-//     process.exit(1);
-//   }
-//   console.log('Connected to MySQL database');
-
-//   // Initialize database tables
-//   //   initializeDatabase();
-// });
-
 // MySQL Database Connection
 const db = mysql.createPool({
   host: process.env.DB_HOST,
@@ -107,18 +81,53 @@ const db = mysql.createPool({
 });
 
 
-// Connect to MySQL
-// db.getConnection((err) => {
-//   if (err) {
-//     console.error('Error connecting to MySQL:', err);
-//     process.exit(1);
-//   }
-//   console.log('Connected to MySQL database');
+// ========== FILE UPLOAD CONFIGURATION ==========
+// Configure file upload storage
+const profilePhotoStorage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    const uploadDir = path.join(__dirname, '../uploads/profile-photos');
 
-//   // Initialize database tables
-//   //   initializeDatabase();
-// });
+    // Create directory if it doesn't exist
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
 
+    cb(null, uploadDir);
+  },
+  filename: function (req, file, cb) {
+    // Generate unique filename: timestamp-random-originalname
+    const timestamp = Date.now();
+    const random = Math.floor(Math.random() * 10000);
+    const ext = path.extname(file.originalname);
+    const filename = `profile_${timestamp}_${random}${ext}`;
+    cb(null, filename);
+  }
+});
+
+// File filter for images only
+const profilePhotoFileFilter = (req, file, cb) => {
+  const allowedTypes = /jpeg|jpg|png/;
+  const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+  const mimetype = allowedTypes.test(file.mimetype);
+
+  if (mimetype && extname) {
+    // Check file size (max 2MB)
+    if (file.size > 20 * 1024 * 1024) {
+      cb(new Error('File size exceeds 20MB limit'), false);
+    } else {
+      cb(null, true);
+    }
+  } else {
+    cb(new Error('Only image files are allowed'), false);
+  }
+};
+
+// Create upload middleware instance
+const uploadProfilePhoto = multer({
+  storage: profilePhotoStorage,
+  fileFilter: profilePhotoFileFilter,
+  limits: { fileSize: 20 * 1024 * 1024 } // 50MB limit
+});
 
 // ========== FILE UPLOAD CONFIGURATION ==========
 // Configure file upload storage
@@ -162,7 +171,7 @@ const idPhotoFileFilter = (req, file, cb) => {
 };
 
 // Create upload middleware instance
-const upload = multer({
+const uploadIdPhoto = multer({
   storage: idPhotoStorage,
   fileFilter: idPhotoFileFilter,
   limits: { fileSize: 50 * 1024 * 1024 } // 2MB limit
@@ -319,13 +328,13 @@ const invoicesFileFilter = (req, file, cb) => {
 };
 
 // Create upload middleware for contracts
-const uploadinvoice = multer({
+const uploadInvoice = multer({
   storage: invoicesStorage,
   fileFilter: invoicesFileFilter,
   limits: { fileSize: 20 * 1024 * 1024 } // 20MB limit
 });
 
-app.post('/api/invoices', verifyTokenAndApproval, uploadinvoice.single('invoice_photo'), async (req, res) => {
+app.post('/api/invoices', verifyTokenAndApproval, uploadInvoice.single('invoice_photo'), async (req, res) => {
   try {
     const { description, amount, units } = req.body;
     const issued_by = req.user.id; // Assuming user ID comes from authentication middleware
@@ -563,7 +572,7 @@ app.get('/api/invoices/:uuid', verifyTokenAndApproval, async (req, res) => {
   }
 });
 
-app.put('/api/invoices/:uuid', verifyTokenAndApproval, uploadinvoice.single('invoice_photo'), async (req, res) => {
+app.put('/api/invoices/:uuid', verifyTokenAndApproval, uploadInvoice.single('invoice_photo'), async (req, res) => {
   try {
     const { uuid } = req.params;
     const { description, amount, units } = req.body;
@@ -1239,7 +1248,84 @@ app.get('/api/health', (req, res) => {
 // Authentication Routes
 // Register (Sign Up)
 // Register (Sign Up) with all fields
-app.post('/api/auth/register', upload.single('id_photo'), async (req, res) => {
+
+app.put('/api/user/profilephoto', verifyTokenAndApproval, uploadProfilePhoto.single('profile-photo'), async (req, res) => {
+  try {
+
+    // console.log("Files: ", !req.file);
+
+    db.getConnection((err, conn) => {
+
+      findUserQuery = `
+      SELECT id, profile_photo_path
+      FROM users
+      WHERE id = ?
+      `
+      conn.query(findUserQuery, [req.user.id], (err, userData) => {
+
+        if (err) {
+          return res.status(404).json({
+            message: "Error finding user"
+          })
+        }
+
+
+        conn.beginTransaction((err) => {
+
+          if (err) {
+            console.error('Transaction error:', err);
+            return res.status(500).json({ error: 'Transaction error' });
+          }
+
+          // console.log("HAS FILE?: ", !!userData[0].profile_photo_path);
+
+          if (userData[0].profile_photo_path) {
+            fs.unlinkSync(path.join(__dirname, '..', userData[0].profile_photo_path))
+          }
+
+
+          const profilePhotoPath = req.file ? `/uploads/profile-photos/${req.file.filename}` : ''
+          const updateUserProfile = `
+              UPDATE users 
+                SET
+                  profile_photo_path = ?
+                WHERE id = ?
+                `
+
+          return conn.query(updateUserProfile, [profilePhotoPath, req.user.id], async (err) => {
+            if (err) {
+              return conn.rollback(() => {
+                console.error('Database error:', err);
+                return res.status(500).json({ error: 'Database error' });
+              });
+            }
+
+            conn.commit((err) => {
+
+              if (err) {
+                console.error('Database error:', err);
+                return res.status(200).json({
+                  error: `error updating profile photo: ${err}`
+                });
+              }
+
+              return res.json({
+                message: 'عکس پروفایل آپدیت شد',
+              });
+
+            })
+          });
+        })
+      })
+    })
+  } catch (error) {
+    fs.unlinkSync(req.file.path)
+    console.log("ERROR: ", error);
+    return res.status(500).json({ error: "Error updating profile photo" })
+  }
+})
+
+app.post('/api/auth/register', uploadIdPhoto.single('id_photo'), async (req, res) => {
   try {
     const {
       name,
@@ -3432,7 +3518,7 @@ app.get('/api/users/:id', verifyTokenAndApproval, (req, res) => {
     SELECT 
       id, name, phone_number, date_of_birth, national_id, fathers_name,
       primary_residence, relative1_name, relative1_relation, relative1_phone,
-      relative2_name, relative2_relation, relative2_phone, id_photo_path,
+      relative2_name, relative2_relation, relative2_phone, id_photo_path, profile_photo_path,
       approved, approved_at, created_at, updated_at, is_admin
     FROM users 
     WHERE id = ?
