@@ -1479,8 +1479,8 @@ app.post('/api/auth/register', uploadIdPhoto.single('id_photo'), async (req, res
               name: name,
               approved: false,
               is_admin: result[0]?.is_admin,
-              role: result[0]?.role
-
+              role: result[0]?.role,
+              profile_photo_path: result[0]?.profile_photo_path
             },
             process.env.JWT_SECRET,
             { expiresIn: process.env.JWT_EXPIRES_IN }
@@ -1564,13 +1564,14 @@ app.post('/api/auth/login', (req, res) => {
           name: user.name,
           approved: user.approved,
           is_admin: user.is_admin,
-          role: user.role
+          role: user.role,
+          profile_photo_path: user.profile_photo_path
         },
         process.env.JWT_SECRET,
         { expiresIn: process.env.JWT_EXPIRES_IN }
       );
 
-      res.json({
+      return res.json({
         message: 'Login successful',
         token,
         user: {
@@ -1579,6 +1580,7 @@ app.post('/api/auth/login', (req, res) => {
           phone_number: user.phone_number,
           is_admin: user.is_admin,
           role: user.role,
+          profile_photo_path: user.profile_photo_path,
           approved: user.approved,
           approved_at: user.approved_at,
           created_at: user.created_at,
@@ -1594,7 +1596,7 @@ app.post('/api/auth/login', (req, res) => {
 // Get current user profile
 app.get('/api/auth/me', verifyTokenAndApproval, (req, res) => {
   // Allow users to check their status even if not approved
-  const findUserQuery = 'SELECT id, name, phone_number, approved, approved_at, is_admin FROM users WHERE id = ?';
+  const findUserQuery = 'SELECT id, name, phone_number, approved, approved_at, is_admin, profile_photo_path FROM users WHERE id = ?';
 
   db.query(findUserQuery, [req.user.id], (err, results) => {
     if (err) {
